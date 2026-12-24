@@ -1,0 +1,129 @@
+(() => {
+    window.guard?.stop();
+    const keep = new Set(), entries = new Map(), tried = new Map();
+    let armed = false, busy = false, stopped = false, order = "", timer;
+
+    const el = (tag, parent, css = {}) => {
+        const e = document.createElement(tag);
+        Object.assign(e.style, css);
+        parent.appendChild(e);
+        return e;
+    };
+    const panel = el("div", document.body, {
+        position: "fixed", top: "40px", right: "60px", width: "560px",
+        maxHeight: "80vh", overflow: "auto", zIndex: "9999", padding: "8px",
+        border: "2px solid", background: "Canvas", color: "CanvasText"
+    });
+    const arm = el("button", panel);
+    arm.textContent = "UNARMED";
+    const list = el("div", panel);
+
+    const scan = () => {
+        const groups = [];
+        for (const tr of document.querySelectorAll("#process-tbody > tr")) {
+            const isProc = tr.classList.contains("process");
+            if (!isProc && !tr.classList.contains("window")) continue;
+            const label = tr.querySelector("[data-l10n-id]");
+            if (!label) continue;
+            const id = label.dataset.l10nId;
+            const args = JSON.parse(label.dataset.l10nArgs || "{}");
+            const tab = isProc ? null : tr.win?.tab?.tab;
+            const name = label.textContent || args.name || args.origin || args.url || id;
+            const item = {
+                tr, name,
+                child: !isProc,
+                btn: tr.querySelector(".close-icon"),
+                key: isProc ? "p:" + id + "|" + (args.origin || args.type || "")
+                            : "t:" + (tab?.linkedBrowser.browserId ?? args.name ?? args.url ?? id),
+                locked: tab?.linkedBrowser.currentURI.spec === "about:processes" ||
+                        args.name === document.title,
+                memory: isProc ? tr.cells[1]?.textContent ?? "" : "",
+                cpu: isProc ? tr.cells[2]?.textContent ?? "" : ""
+            };
+            if (isProc) groups.push({ proc: item, kids: [] });
+            else groups.at(-1)?.kids.push(item);
+        }
+        return groups;
+    };
+
+    const render = items => {
+        const seen = {}, ids = [];
+        for (const item of items) {
+            seen[item.key] = (seen[item.key] ?? 0) + 1;
+            const id = item.key + "#" + seen[item.key];
+            ids.push(id);
+            let entry = entries.get(id);
+            if (!entry) {
+                const row = el("label", list, { display: "block", whiteSpace: "nowrap" });
+                const box = el("input", row);
+                box.type = "checkbox";
+                const text = el("span", row);
+                entry = { row, box, text };
+                box.addEventListener("change", () => {
+                    box.checked ? keep.add(entry.key) : keep.delete(entry.key);
+                });
+                entries.set(id, entry);
+            }
+            entry.key = item.key;
+            entry.box.checked = keep.has(item.key);
+            entry.box.disabled = !item.btn || item.locked;
+            entry.row.style.paddingLeft = item.child ? "24px" : "0";
+            const line = [item.name, item.memory, item.cpu].filter(Boolean).join("   ");
+            if (entry.text.textContent !== line) entry.text.textContent = line;
+        }
+        for (const [id, entry] of entries)
+            if (!ids.includes(id)) { entry.row.remove(); entries.delete(id); }
+        if (order !== ids.join()) {
+            order = ids.join();
+            for (const id of ids) list.appendChild(entries.get(id).row);
+        }
+    };
+
+    const enforce = groups => {
+        let clicks = 0;
+        const press = item => {
+            if (clicks >= 4 || Date.now() - (tried.get(item.key) ?? 0) < 10000) return;
+            tried.set(item.key, Date.now());
+            clicks++;
+            console.log("closing", item.name);
+            item.btn.click();
+        };
+        for (const { proc, kids } of groups) {
+            if (keep.has(proc.key)) continue;
+            const open = kids.filter(k => k.btn && !k.locked);
+            for (const k of open)
+                if (!keep.has(k.key)) press(k);
+            const protectedKid = kids.some(k => k.locked || keep.has(k.key));
+            if (!open.length && !protectedKid && proc.btn &&
+                !proc.tr.classList.contains("killing")) press(proc);
+        }
+    };
+
+    const tick = async () => {
+        if (busy || stopped) return;
+        busy = true;
+        clearTimeout(timer);
+        try {
+            try { await window.Control?.update(true); } catch (e) { console.warn(e); }
+            if (stopped) return;
+            const groups = scan();
+            render(groups.flatMap(g => [g.proc, ...g.kids]));
+            if (armed) enforce(groups);
+        } catch (e) {
+            console.error(e);
+        } finally {
+            busy = false;
+            if (!stopped) timer = setTimeout(tick, 3000);
+        }
+    };
+
+    arm.addEventListener("click", () => {
+        armed = !armed;
+        arm.textContent = armed ? "ARMED" : "UNARMED";
+        tick();
+    });
+    window.guard = {
+        stop: () => { stopped = true; clearTimeout(timer); panel.remove(); }
+    };
+    tick();
+})();
